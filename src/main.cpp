@@ -35,8 +35,12 @@
  *    Drive the LED's 500 ms and 150 ms flash patterns; advanced each pass
  *    via updateBicolorLed().
  *
+ * Wi-Fi robustness (v1.6.0): wifiBetterApAvailable() moves the station to a
+ * stronger AP after a sustained weak signal (the ESP32 never roams on its
+ * own), and every link drop is recorded with its reason code and published.
+ *
  * @author Karl Berger with Claude
- * @date 2026.11.20
+ * @date 2026.12.07
  */
 
 // ─── Libraries ──────────────────────────────────────────────────────────────
@@ -63,6 +67,8 @@ void setup() {
 #ifdef CALIBRATE                    // Calibration mode selected at compile time
   setBicolorLedState(LED_RED_SLOW); // Indicate calibration mode
 #else                               // Normal operating mode
+  initWifiDiagnostics();                    // Record disconnect reason codes from the first attempt
+  Serial.printf("Reset reason: %s\n", resetReasonName());
   wifiConnect();                            // Establish Wi-Fi connection
   initOTA();                                // Enable OTA update handling
   mqtt.setServer(MQTT_HOST, MQTT_PORT);     // Configure MQTT broker
@@ -95,8 +101,8 @@ void loop() {
 
   if (WiFi.status() != WL_CONNECTED)
     wifiConnect(); // Reconnect Wi-Fi if dropped
-  if (!mqtt.connected())
-    mqttConnect();     // Reconnect MQTT if dropped
+  if (WiFi.status() == WL_CONNECTED && !mqtt.connected())
+    mqttConnect();     // Reconnect MQTT if dropped (skip while Wi-Fi is down)
   mqtt.loop();         // Service MQTT traffic and callbacks
   ArduinoOTA.handle(); // Service pending OTA requests
   updateBicolorLed();  // Advance the LED flash pattern
@@ -129,13 +135,29 @@ void loop() {
 
   publishTicker.update(); // Call publishReading() when the ticker fires
 
+  // Weak-signal roam: deferred while charging so no charge reading is lost.
+  if (wifiBetterApAvailable(reportActive)) {
+    wifiDisconnect(WIFI_REASON_ROAM);
+    if (wifiConnect() && mqttConnect())
+      publishReading(); // Report the new RSSI/BSSID right away
+  }
+
   // Liveness watchdog: bound tracks whichever interval is currently in effect,
   // so a stalled connection is caught in ~2 min while charging instead of up
   // to 11 min if the fixed idle-sized bound were used year-round.
+  // After a forced reconnect, publish immediately: lastSuccessfulPublish only
+  // advances on a successful publish, so without it the watchdog would force
+  // another reconnect on every pass until the next scheduled tick. Retries are
+  // spaced LIVENESS_RETRY_MS apart.
+  static unsigned long lastWatchdogMs = 0;
   unsigned long livenessTimeout =
       (reportActive ? ACTIVE_INTERVAL_MS : IDLE_INTERVAL_MS) + LIVENESS_MARGIN_MS;
-  if (millis() - lastSuccessfulPublish > livenessTimeout) {
-    WiFi.disconnect(); // Force a reconnect sequence if MQTT has stalled
-    wifiConnect();
+  if (millis() - lastSuccessfulPublish > livenessTimeout &&
+      millis() - lastWatchdogMs >= LIVENESS_RETRY_MS) {
+    lastWatchdogMs = millis();
+    Serial.println("Liveness watchdog: no successful publish, forcing reconnect");
+    wifiDisconnect(WIFI_REASON_LIVENESS);
+    if (wifiConnect() && mqttConnect())
+      publishReading();
   }
 } // loop()

@@ -17,14 +17,14 @@
  * see the Calibration section for the bench procedure.
  *
  * @author Karl Berger with Claude
- * @date 2026.11.22
+ * @date 2026.12.07
  */
 
 #pragma once
 
 #include "secrets.h" // WIFI_SSID, WIFI_PASS, MQTT_HOST, MQTT_USER, MQTT_PASS, OTA_PASSWORD
 
-static const char *FW_VERSION = "1.5.0"; // bump on each release
+static const char *FW_VERSION = "1.6.0"; // bump on each release
 // 1.0.0 2026.07.06 initial commit
 // 1.0.1 2026.07.06 minor cleanup
 // 1.0.2 2026.07.07 rescaled CURRENT_SCALE due to error in CT turns
@@ -43,9 +43,24 @@ static const char *FW_VERSION = "1.5.0"; // bump on each release
 // 1.4.2 2026.09.01 add liveness watchdog to detect stalled MQTT connection and force reconnect
 // 1.5.0 2026.11.22 add ESP32-C3 die temperature as diagnostic entity and to CALIBRATE output,
 //                  set DHCP hostname to OTA_HOSTNAME (ac-monitor-01)
+// 1.6.0 2026.12.07 publish Wi-Fi drop/retry reason codes, drop and roam counts, reset reason,
+//                  and uptime; add weak-signal roam to a stronger AP; rate-limit the liveness
+//                  watchdog and publish right after its reconnect (it previously re-forced a
+//                  Wi-Fi reconnect on every loop() pass until the next scheduled publish)
 
 // ─── Wi-Fi Timeout ──────────────────────────────────────────────────────────
 static constexpr unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000; // 15 s WiFi connect timeout
+
+// ─── Wi-Fi Weak-Signal Roaming ──────────────────────────────────────────────
+// The ESP32 station never roams on its own. If RSSI stays at or below
+// ROAM_RSSI_DBM for ROAM_WEAK_MS while idle (not charging), scan; if another
+// AP on the same SSID is ROAM_MIN_GAIN_DB or more stronger, reconnect.
+static constexpr int ROAM_RSSI_DBM = -78;                           // weak-signal threshold
+static constexpr int ROAM_MIN_GAIN_DB = 10;                         // required improvement to roam
+static constexpr unsigned long ROAM_WEAK_MS = 10UL * 60 * 1000;     // must stay weak this long
+static constexpr unsigned long ROAM_COOLDOWN_MS = 30UL * 60 * 1000; // minimum time between scans
+static constexpr unsigned long ROAM_SAMPLE_MS = 30UL * 1000;        // RSSI sampling period
+static constexpr unsigned long ROAM_SCAN_MS_PER_CH = 120;           // active scan dwell per channel
 
 // ─── MQTT ───────────────────────────────────────────────────────────────────
 #define MQTT_CLIENT_ID "ac_monitor_01"
@@ -73,7 +88,8 @@ static constexpr unsigned long ACTIVE_HOLD_MS = IDLE_INTERVAL_MS;    // hold >= 
 // plus a safety margin — a fixed worst-case (idle-sized) timeout would leave a
 // stalled MQTT connection undetected for up to 11 minutes during active charging.
 static constexpr unsigned long LIVENESS_MARGIN_MS = 60UL * 1000;
-static constexpr float CURRENT_DEADBAND_A = 0.1f; // treat current & power as zero to mask noise
+static constexpr unsigned long LIVENESS_RETRY_MS = 30UL * 1000; // minimum spacing of watchdog reconnects
+static constexpr float CURRENT_DEADBAND_A = 0.1f;               // treat current & power as zero to mask noise
 
 // ─── Device Connections ─────────────────────────────────────────────────────
 static constexpr int PIN_VOLTAGE = 3;   // ADC1_CH0 from ZMPT101B voltage sense module

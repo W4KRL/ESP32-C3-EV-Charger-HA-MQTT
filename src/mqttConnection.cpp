@@ -9,15 +9,18 @@
  * Home Assistant MQTT discovery registration for all sensor entities.
  *
  * @author Karl Berger with Claude
- * @date 2026.11.20
+ * @date 2026.12.07
  */
 
 #include "mqttConnection.h" // Self-header
 #include "alertFlash.h"     // Bicolor LED status and alert patterns
 #include "config.h"         // Credentials and parameters
+#include "wifiConnection.h" // Wi-Fi link diagnostics
 #include <Arduino.h>        // temperatureRead()
 #include <ArduinoJson.h>    // JSON library
 #include <WiFi.h>           // Wi-Fi library
+#include <esp_timer.h>      // esp_timer_get_time() for uptime
+
 
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
@@ -73,8 +76,16 @@ void publishReading() {
   // above the enclosure air due to Wi-Fi self-heating, and its absolute
   // offset varies chip to chip. Use it for trends/correlation only.
   doc["chip_temp"] = serialized(String(temperatureRead(), 1));
+  // Link diagnostics: why the chip last booted, why the link last dropped,
+  // why the last reconnect attempt failed, and counts since boot.
+  doc["reset"] = resetReasonName();
+  doc["drop_rsn"] = String(wifiReasonName(wifiDropReason)); // copy: static buffer is reused
+  doc["retry_rsn"] = String(wifiReasonName(wifiRetryReason));
+  doc["drops"] = (uint32_t)wifiDrops; // cast: ArduinoJson rejects volatile
+  doc["roams"] = (uint32_t)wifiRoams;
+  doc["uptime"] = (uint32_t)(esp_timer_get_time() / 1000000ULL); // seconds, no 49-day wrap
 
-  char buf[256];
+  char buf[384];
   serializeJson(doc, buf, sizeof(buf));
 
   bool ok = mqtt.publish(MQTT_TOPIC_POWER, buf);
@@ -110,6 +121,12 @@ static const SensorDef sensors[] = {
   { "WiFi BSSID",       "bssid", "",    nullptr,           "mdi:access-point-network", "diagnostic",   nullptr,      false },
   { "Firmware",         "fw",    "",    nullptr,           "mdi:chip",                 "diagnostic",   nullptr,      false },
   { "Chip Temperature", "chip_temp", "°C", "temperature",  nullptr,                    "diagnostic",  "measurement", false },
+  { "Reset Reason",     "reset", "",    nullptr,           "mdi:restart",              "diagnostic",   nullptr,      false },
+  { "WiFi Drop Reason", "drop_rsn", "", nullptr,           "mdi:wifi-alert",           "diagnostic",   nullptr,      false },
+  { "WiFi Retry Reason","retry_rsn", "",nullptr,           "mdi:wifi-refresh",         "diagnostic",   nullptr,      false },
+  { "WiFi Drops",       "drops", "",    nullptr,           "mdi:counter",              "diagnostic",  "measurement", false },
+  { "WiFi Roams",       "roams", "",    nullptr,           "mdi:swap-horizontal",      "diagnostic",  "measurement", false },
+  { "Uptime",           "uptime", "s",  "duration",        nullptr,                    "diagnostic",   nullptr,      false },
 };
   // clang-format on
 
@@ -135,6 +152,8 @@ static const SensorDef sensors[] = {
       doc["state_class"] = s.stateClass;
     if (s.forceUpdate)
       doc["force_update"] = true;
+    if (strcmp(s.id, "uptime") == 0)
+      doc["suggested_display_precision"] = 0; // whole seconds
     doc["availability_topic"] = MQTT_TOPIC_STATUS;
     doc["payload_available"] = "online";
     doc["payload_not_available"] = "offline";
